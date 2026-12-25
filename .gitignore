@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/playwright-report/
+frontend/test-results/
+*.log
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env
+
+# Local database
+*.db
+*.sqlite
+*.sqlite3
+
+# Runtime storage (preserve directory structure)
+storage/uploads/images/*
+!storage/uploads/images/.gitkeep
+storage/uploads/videos/*
+!storage/uploads/videos/.gitkeep
+storage/frames/*
+!storage/frames/.gitkeep
+storage/heatmaps/*
+!storage/heatmaps/.gitkeep
+storage/reports/*
+!storage/reports/.gitkeep
+
+# ML weights & datasets
+ml/weights/*
+!ml/weights/.gitkeep
+ml/data/raw/*
+ml/data/processed/*
+*.pt
+*.pth
+*.onnx
+*.ckpt
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

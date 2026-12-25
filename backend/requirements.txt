@@ -1,0 +1,41 @@
+# Core API
+fastapi==0.124.4
+uvicorn[standard]==0.38.0
+pydantic==2.12.5
+email-validator==2.3.0
+python-dotenv==1.1.0
+python-multipart==0.0.20
+
+# Database & Migrations
+SQLAlchemy==2.0.45
+alembic==1.15.2
+psycopg[binary]==3.2.6
+
+# Security & Authentication
+PyJWT==2.10.1
+pwdlib[argon2]==0.2.1
+slowapi==0.1.9
+
+# Async Background Processing
+redis==5.2.1
+celery==5.4.0
+
+# Image, Video & PDF Processing
+pillow==12.3.0
+numpy==2.3.5
+pandas==2.3.3
+scikit-learn==1.8.0
+scipy==1.16.3
+opencv-python-headless==4.11.0.86
+reportlab==4.3.1
+
+# Deep Learning & Explainable AI
+# Note: For NVIDIA GPU support locally, install PyTorch with CUDA wheels:
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+torch>=2.5.0
+torchvision>=0.20.0
+timm>=1.0.15
+transformers>=4.45.0
+shap>=0.46.0
+matplotlib>=3.9.0
+pyyaml>=6.0.2

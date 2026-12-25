@@ -1,0 +1,37 @@
+# Default training hyperparameters (Phase 6)
+seed: 42
+image_size: 224
+num_classes: 2
+class_names:
+  - real
+  - fake
+
+hardware:
+  allow_gpu: true
+  mixed_precision: true   # Recommended for RTX 2050 (4 GB VRAM)
+  num_workers: 4
+
+training:
+  epochs: 15
+  batch_size: 16
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  early_stopping_patience: 4
+  scheduler: cosine
+
+models:
+  cnn_baseline:
+    dropout: 0.3
+  efficientnet_b0:
+    pretrained: true
+    dropout: 0.3
+    freeze_backbone_epochs: 2
+  vit_experiment:
+    model_name: vit_small_patch16_224
+    pretrained: true
+    batch_size: 8
+
+paths:
+  data_dir: ml/data/processed
+  weights_dir: ml/weights
+  reports_dir: ml/reports
