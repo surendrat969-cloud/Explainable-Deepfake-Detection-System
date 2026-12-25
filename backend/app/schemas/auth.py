@@ -43,6 +43,10 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+class UpdatePrivacyRequest(BaseModel):
+    retention_days: int | None = Field(default=None, ge=1, le=365)
+
+
 class UserResponse(BaseModel):
     id: int
     full_name: str
@@ -52,6 +56,7 @@ class UserResponse(BaseModel):
     role: str
     is_active: bool
     is_verified: bool
+    retention_days: int | None = None
     last_login_at: datetime | None = None
     created_at: datetime
 

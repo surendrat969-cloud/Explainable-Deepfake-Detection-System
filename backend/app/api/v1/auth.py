@@ -20,7 +20,14 @@ from app.core.security import (
     verify_password,
 )
 from app.db.session import get_db
-from app.models.entities import PasswordResetToken, Role, User
+from app.models.entities import (
+    DetectionResult,
+    PasswordResetToken,
+    Role,
+    UploadedImage,
+    UploadedVideo,
+    User,
+)
 from app.schemas.auth import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
@@ -30,6 +37,7 @@ from app.schemas.auth import (
     RegisterRequest,
     ResetPasswordRequest,
     TokenResponse,
+    UpdatePrivacyRequest,
     UpdateProfileRequest,
     UserResponse,
 )
@@ -264,3 +272,94 @@ def change_password(
         db, "auth.change_password", actor=current_user, resource_type="user", resource_id=current_user.id, request=request
     )
     return MessageResponse(message="Password updated successfully.")
+
+
+@router.patch("/me/privacy", response_model=UserResponse)
+def update_privacy_settings(
+    payload: UpdatePrivacyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    """Update user-controlled retention / automatic file deletion preference."""
+    current_user.retention_days = payload.retention_days
+    db.commit()
+    db.refresh(current_user)
+    log_audit_event(
+        db,
+        "privacy.update_retention",
+        actor=current_user,
+        resource_type="user",
+        resource_id=current_user.id,
+        request=request,
+        details={"retention_days": payload.retention_days},
+    )
+    return serialize_user(current_user)
+
+
+@router.delete("/me/data", response_model=MessageResponse)
+def delete_all_my_data(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    """Permanently delete all uploaded media, detections, heatmaps, frames, and PDF reports owned by the user."""
+    settings = get_settings()
+    dets = (
+        db.scalars(
+            select(DetectionResult)
+            .options(
+                joinedload(DetectionResult.gradcam_explanations),
+                joinedload(DetectionResult.shap_explanations),
+                joinedload(DetectionResult.frames),
+                joinedload(DetectionResult.reports),
+            )
+            .where(DetectionResult.owner_id == current_user.id)
+        )
+        .unique()
+        .all()
+    )
+    for det in dets:
+        for r in det.reports:
+            (settings.storage_path / "reports" / r.report_filename).unlink(missing_ok=True)
+        for g in det.gradcam_explanations:
+            (settings.storage_path / "heatmaps" / g.heatmap_filename).unlink(missing_ok=True)
+            (settings.storage_path / "heatmaps" / g.overlay_filename).unlink(missing_ok=True)
+        for s in det.shap_explanations:
+            if s.plot_filename:
+                (settings.storage_path / "heatmaps" / s.plot_filename).unlink(missing_ok=True)
+        for f in det.frames:
+            (settings.storage_path / "frames" / f.frame_filename).unlink(missing_ok=True)
+        db.delete(det)
+
+    imgs = db.scalars(select(UploadedImage).where(UploadedImage.owner_id == current_user.id)).all()
+    for img in imgs:
+        (settings.storage_path / "uploads" / "images" / img.storage_filename).unlink(missing_ok=True)
+        fm = img.forensic_metrics_json or {}
+        if isinstance(fm, dict):
+            ela_name = (fm.get("ela") or {}).get("ela_filename")
+            if ela_name:
+                (settings.storage_path / "heatmaps" / ela_name).unlink(missing_ok=True)
+            boxes_name = fm.get("face_boxes_filename")
+            if boxes_name:
+                (settings.storage_path / "heatmaps" / boxes_name).unlink(missing_ok=True)
+        db.delete(img)
+
+    vids = db.scalars(select(UploadedVideo).where(UploadedVideo.owner_id == current_user.id)).all()
+    for vid in vids:
+        (settings.storage_path / "uploads" / "videos" / vid.storage_filename).unlink(missing_ok=True)
+        db.delete(vid)
+
+    db.commit()
+    log_audit_event(
+        db,
+        "privacy.delete_all_data",
+        actor=current_user,
+        resource_type="user",
+        resource_id=current_user.id,
+        request=request,
+        details={"images_deleted": len(imgs), "videos_deleted": len(vids), "detections_deleted": len(dets)},
+    )
+    return MessageResponse(
+        message=f"Deleted {len(dets)} detections, {len(imgs)} images, and {len(vids)} videos permanently."
+    )

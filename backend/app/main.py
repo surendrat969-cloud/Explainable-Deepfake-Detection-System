@@ -10,6 +10,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from sqlalchemy import inspect, text
+
 import app.models  # noqa: F401
 from app import __version__
 from app.api.v1.health import health_check, readiness_check
@@ -32,10 +34,34 @@ def _ensure_storage_directories() -> None:
     settings.ml_weights_path.mkdir(parents=True, exist_ok=True)
 
 
+def _ensure_legacy_columns(engine) -> None:
+    """Add new nullable columns to existing dev tables without destroying data."""
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    if "uploaded_images" in tables:
+        existing_cols = {col["name"] for col in inspector.get_columns("uploaded_images")}
+        col_type = "JSON" if engine.dialect.name == "sqlite" else "JSONB"
+        with engine.begin() as conn:
+            if "exif_metadata_json" not in existing_cols:
+                conn.execute(
+                    text(f"ALTER TABLE uploaded_images ADD COLUMN exif_metadata_json {col_type}")
+                )
+            if "forensic_metrics_json" not in existing_cols:
+                conn.execute(
+                    text(f"ALTER TABLE uploaded_images ADD COLUMN forensic_metrics_json {col_type}")
+                )
+    if "users" in tables:
+        user_cols = {col["name"] for col in inspector.get_columns("users")}
+        if "retention_days" not in user_cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN retention_days INTEGER"))
+
+
 def init_database() -> None:
-    """Create tables if missing and idempotently seed roles & model registry."""
+    """Create tables if missing, apply safe additive columns, and seed roles & model registry."""
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
+    _ensure_legacy_columns(engine)
     session_local = get_session_factory()
     db = session_local()
     try:

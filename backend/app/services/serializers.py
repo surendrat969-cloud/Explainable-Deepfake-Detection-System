@@ -24,6 +24,7 @@ def serialize_user(user: User) -> UserResponse:
         role=user.role.name if user.role else "user",
         is_active=user.is_active,
         is_verified=user.is_verified,
+        retention_days=user.retention_days,
         last_login_at=user.last_login_at,
         created_at=user.created_at,
     )
@@ -53,11 +54,24 @@ def serialize_detection(det: DetectionResult) -> DetectionResultResponse:
     original_filename = None
     media_url = None
     faces_detected = None
+    exif_metadata = None
+    forensic_metrics = None
+    ela_url = None
+    face_boxes_url = None
 
     if det.media_type == "image" and det.image:
         original_filename = det.image.original_filename
         media_url = f"/api/v1/images/{det.image.id}/file"
         faces_detected = det.image.faces_detected
+        exif_metadata = det.image.exif_metadata_json
+        forensic_metrics = det.image.forensic_metrics_json
+        if isinstance(forensic_metrics, dict):
+            ela_name = (forensic_metrics.get("ela") or {}).get("ela_filename")
+            if ela_name:
+                ela_url = f"/api/v1/images/forensics/file/{ela_name}"
+            boxes_name = forensic_metrics.get("face_boxes_filename")
+            if boxes_name:
+                face_boxes_url = f"/api/v1/images/forensics/file/{boxes_name}"
     elif det.media_type == "video" and det.video:
         original_filename = det.video.original_filename
         media_url = f"/api/v1/videos/{det.video.id}/file"
@@ -156,4 +170,8 @@ def serialize_detection(det: DetectionResult) -> DetectionResultResponse:
         shap_explanations=shap_list,
         frames=frame_list,
         reports=report_list,
+        exif_metadata=exif_metadata,
+        forensic_metrics=forensic_metrics,
+        ela_url=ela_url,
+        face_boxes_url=face_boxes_url,
     )

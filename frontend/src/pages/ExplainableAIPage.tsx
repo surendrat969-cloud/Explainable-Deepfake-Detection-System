@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { BrainCircuit, Eye, Info, Sparkles } from 'lucide-react';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { GradCamViewer } from '../components/GradCamViewer';
+import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../context/AuthContext';
 import { apiClient, buildAuthMediaUrl } from '../lib/api';
 import type { DetectionListResponse, DetectionResult } from '../types';
@@ -39,12 +40,12 @@ export function ExplainableAIPage() {
               </p>
             </div>
 
-            <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="flex items-start gap-3 rounded-2xl border border-indigo-500/25 bg-navy-950/80 p-4 text-xs text-slate-300">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
               <p>
-                <strong>Scientific Disclaimer:</strong> Highlighted regions visualize model
+                <strong className="text-white">How to Read These Maps:</strong> Highlighted regions visualize model
                 attention or local feature contribution toward a neural network output. They are{' '}
-                <strong>not</strong> independently verified forensic proof of manipulation.
+                <strong className="text-slate-100">not</strong> independently verified forensic proof of manipulation.
               </p>
             </div>
 
@@ -76,10 +77,21 @@ export function ExplainableAIPage() {
 
             {recentWithXai?.gradcam_explanations[0] ? (
               <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-lg font-semibold text-white">
-                    Latest Generated Explanation (Detection #{recentWithXai.id})
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="text-lg font-semibold text-white">
+                      Latest Generated Explanation (Detection #{recentWithXai.id})
+                    </h2>
+                    <StatusBadge
+                      status={recentWithXai.status}
+                      predictionLabel={recentWithXai.prediction_label}
+                    />
+                    {recentWithXai.confidence_score !== null && (
+                      <span className="font-mono text-xs text-indigo-300">
+                        {(recentWithXai.confidence_score * 100).toFixed(1)}% confidence
+                      </span>
+                    )}
+                  </div>
                   <Link
                     to={`/results/${recentWithXai.id}`}
                     className="text-xs text-indigo-400 hover:underline"

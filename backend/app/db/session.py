@@ -12,16 +12,26 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import get_settings
 
 
+def normalize_database_url(url: str) -> str:
+    """Ensure managed Postgres URLs (Neon/Supabase/Render) use the psycopg3 driver."""
+    if url.startswith("postgres://"):
+        return url.replace("postgres://", "postgresql+psycopg://", 1)
+    if url.startswith("postgresql://") and "+psycopg" not in url:
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
 @lru_cache
 def get_engine() -> Engine:
     """Create and cache SQLAlchemy engine for PostgreSQL or local SQLite."""
     settings = get_settings()
+    db_url = normalize_database_url(settings.database_url)
     connect_args: dict[str, object] = {}
-    if settings.database_url.startswith("sqlite"):
+    if db_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
 
     return create_engine(
-        settings.database_url,
+        db_url,
         connect_args=connect_args,
         pool_pre_ping=True,
         future=True,

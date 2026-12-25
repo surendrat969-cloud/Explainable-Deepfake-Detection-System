@@ -17,7 +17,24 @@ class ImageUploadResponse(BaseModel):
     width: int | None = None
     height: int | None = None
     faces_detected: int
+    exif_metadata: dict[str, Any] | None = None
+    forensic_metrics: dict[str, Any] | None = None
     created_at: datetime
+
+
+class ImageForensicsResponse(BaseModel):
+    image_id: int
+    original_filename: str
+    mime_type: str
+    file_size_bytes: int
+    sha256_hash: str
+    width: int | None = None
+    height: int | None = None
+    faces_detected: int
+    exif_metadata: dict[str, Any]
+    forensic_metrics: dict[str, Any]
+    ela_url: str | None = None
+    face_boxes_url: str | None = None
 
 
 class VideoUploadResponse(BaseModel):
@@ -120,6 +137,10 @@ class DetectionResultResponse(BaseModel):
     shap_explanations: list[ShapExplanationResponse] = []
     frames: list[FrameAnalysisResponse] = []
     reports: list[ReportResponse] = []
+    exif_metadata: dict[str, Any] | None = None
+    forensic_metrics: dict[str, Any] | None = None
+    ela_url: str | None = None
+    face_boxes_url: str | None = None
 
 
 class DetectionListResponse(BaseModel):

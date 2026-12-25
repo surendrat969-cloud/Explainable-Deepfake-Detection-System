@@ -29,9 +29,15 @@ router = APIRouter(prefix="/admin", tags=["Admin"], dependencies=[Depends(requir
 def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse:
     total_users = int(db.scalar(select(func.count(User.id))) or 0)
     active_users = int(db.scalar(select(func.count(User.id)).where(User.is_active.is_(True))) or 0)
-    detections = db.scalars(
-        select(DetectionResult).order_by(desc(DetectionResult.created_at))
-    ).all()
+    detections = (
+        db.scalars(
+            select(DetectionResult)
+            .options(joinedload(DetectionResult.owner))
+            .order_by(desc(DetectionResult.created_at))
+        )
+        .unique()
+        .all()
+    )
     total_reports = int(db.scalar(select(func.count(Report.id))) or 0)
 
     image_n = sum(1 for d in detections if d.media_type == "image")
@@ -45,16 +51,38 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
     monthly: dict[str, dict[str, int]] = defaultdict(
         lambda: {"total": 0, "authentic": 0, "manipulated": 0, "failed": 0}
     )
+    daily: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"total": 0, "authentic": 0, "manipulated": 0, "failed": 0}
+    )
     for d in detections:
         model_counts[d.model_name] += 1
         mk = d.created_at.strftime("%Y-%m") if d.created_at else "unknown"
+        dk = d.created_at.strftime("%Y-%m-%d") if d.created_at else "unknown"
         monthly[mk]["total"] += 1
+        daily[dk]["total"] += 1
         if d.prediction_label == "real":
             monthly[mk]["authentic"] += 1
+            daily[dk]["authentic"] += 1
         elif d.prediction_label == "fake":
             monthly[mk]["manipulated"] += 1
+            daily[dk]["manipulated"] += 1
         elif d.status == "failed":
             monthly[mk]["failed"] += 1
+            daily[dk]["failed"] += 1
+
+    recent_analyses = [
+        {
+            "id": d.id,
+            "owner_email": d.owner.email if d.owner else "unknown",
+            "media_type": d.media_type,
+            "model_name": d.model_name,
+            "status": d.status,
+            "prediction_label": d.prediction_label,
+            "confidence_score": d.confidence_score,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        for d in detections[:20]
+    ]
 
     recent_failures = [
         {
@@ -80,6 +108,8 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
         total_reports=total_reports,
         model_breakdown=[{"model": k, "count": v} for k, v in model_counts.items()],
         monthly_trends=[{"month": m, **vals} for m, vals in sorted(monthly.items())],
+        daily_trends=[{"day": day, **vals} for day, vals in sorted(daily.items())[-30:]],
+        recent_analyses=recent_analyses,
         recent_failures=recent_failures,
     )
 

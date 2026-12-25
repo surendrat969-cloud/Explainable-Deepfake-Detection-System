@@ -12,6 +12,8 @@ export function HistoryPage() {
   const [search, setSearch] = useState('');
   const [mediaType, setMediaType] = useState('');
   const [prediction, setPrediction] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [loading, setLoading] = useState(true);
 
   const loadHistory = useCallback(async () => {
@@ -21,13 +23,15 @@ export function HistoryPage() {
       if (search.trim()) params.search = search.trim();
       if (mediaType) params.media_type = mediaType;
       if (prediction) params.prediction_label = prediction;
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
       const res = await apiClient.get<DetectionListResponse>('/detections', { params });
       setItems(res.data.items);
       setTotal(res.data.total);
     } finally {
       setLoading(false);
     }
-  }, [search, mediaType, prediction]);
+  }, [search, mediaType, prediction, dateFrom, dateTo]);
 
   useEffect(() => {
     loadHistory();
@@ -57,8 +61,8 @@ export function HistoryPage() {
           </div>
         </div>
 
-        <div className="cyber-card grid gap-3 p-4 sm:grid-cols-4">
-          <div className="relative sm:col-span-2">
+        <div className="cyber-card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="relative lg:col-span-2">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <input
               value={search}
@@ -85,6 +89,20 @@ export function HistoryPage() {
             <option value="real">Authentic</option>
             <option value="fake">Manipulated</option>
           </select>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            title="From date"
+            className="rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-xs text-white outline-none"
+          />
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            title="To date"
+            className="rounded-xl border border-navy-700 bg-navy-950 px-3 py-2 text-xs text-white outline-none"
+          />
         </div>
 
         <div className="cyber-card overflow-hidden">

@@ -61,4 +61,6 @@ class AdminAnalyticsResponse(BaseModel):
     total_reports: int
     model_breakdown: list[dict[str, Any]]
     monthly_trends: list[dict[str, Any]]
+    daily_trends: list[dict[str, Any]] = []
+    recent_analyses: list[dict[str, Any]] = []
     recent_failures: list[dict[str, Any]]

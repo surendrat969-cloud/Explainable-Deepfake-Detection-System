@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -13,11 +16,16 @@ from app.db.session import get_db
 from app.models.entities import DetectionResult, Report, UploadedImage, UploadedVideo, User
 from app.schemas.auth import MessageResponse
 from app.schemas.detection import DetectionListResponse, DetectionResultResponse, ReportResponse
+from app.services.assistant import answer_detection_question
 from app.services.audit import log_audit_event
 from app.services.pdf_report import generate_pdf_report
 from app.services.serializers import serialize_detection
 
 router = APIRouter(prefix="/detections", tags=["Detections & Reports"])
+
+
+class AssistantQuestionRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=500)
 
 
 def _load_detection(db: Session, detection_id: int) -> DetectionResult | None:
@@ -43,6 +51,8 @@ def list_detections(
     prediction_label: str | None = Query(default=None, pattern="^(real|fake)$"),
     status_filter: str | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None, max_length=120),
+    date_from: str | None = Query(default=None, description="ISO date YYYY-MM-DD"),
+    date_to: str | None = Query(default=None, description="ISO date YYYY-MM-DD"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DetectionListResponse:
@@ -53,6 +63,21 @@ def list_detections(
         query = query.where(DetectionResult.prediction_label == prediction_label)
     if status_filter:
         query = query.where(DetectionResult.status == status_filter)
+    if date_from:
+        try:
+            dt_from = datetime.strptime(date_from, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            query = query.where(DetectionResult.created_at >= dt_from)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_from format; use YYYY-MM-DD.")
+    if date_to:
+        try:
+            dt_to = (
+                datetime.strptime(date_to, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                + timedelta(days=1)
+            )
+            query = query.where(DetectionResult.created_at < dt_to)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_to format; use YYYY-MM-DD.")
 
     if search:
         pattern = f"%{search.strip()}%"
@@ -177,6 +202,20 @@ def create_report(
     )
 
 
+@router.post("/{detection_id}/assistant")
+def ask_explanation_assistant(
+    detection_id: int,
+    payload: AssistantQuestionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Grounded AI Explanation Assistant answering strictly from stored analysis data."""
+    det = _load_detection(db, detection_id)
+    if not det or (det.owner_id != current_user.id and current_user.role.name != "admin"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Detection not found.")
+    return answer_detection_question(det, payload.question)
+
+
 @router.delete("/{detection_id}", response_model=MessageResponse)
 def delete_detection(
     detection_id: int,
@@ -189,7 +228,6 @@ def delete_detection(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Detection not found.")
 
     settings = get_settings()
-    # Best-effort file cleanup for generated artifacts
     for r in det.reports:
         (settings.storage_path / "reports" / r.report_filename).unlink(missing_ok=True)
     for g in det.gradcam_explanations:
@@ -201,8 +239,46 @@ def delete_detection(
     for f in det.frames:
         (settings.storage_path / "frames" / f.frame_filename).unlink(missing_ok=True)
 
+    image_id = det.image_id
+    video_id = det.video_id
     db.delete(det)
     db.commit()
+
+    # Delete original uploaded media & forensics files when no other detection references them
+    if image_id:
+        remaining_img = db.scalar(
+            select(func.count(DetectionResult.id)).where(DetectionResult.image_id == image_id)
+        ) or 0
+        if remaining_img == 0:
+            img = db.get(UploadedImage, image_id)
+            if img:
+                (settings.storage_path / "uploads" / "images" / img.storage_filename).unlink(
+                    missing_ok=True
+                )
+                fm = img.forensic_metrics_json or {}
+                if isinstance(fm, dict):
+                    ela_name = (fm.get("ela") or {}).get("ela_filename")
+                    if ela_name:
+                        (settings.storage_path / "heatmaps" / ela_name).unlink(missing_ok=True)
+                    boxes_name = fm.get("face_boxes_filename")
+                    if boxes_name:
+                        (settings.storage_path / "heatmaps" / boxes_name).unlink(missing_ok=True)
+                db.delete(img)
+                db.commit()
+
+    if video_id:
+        remaining_vid = db.scalar(
+            select(func.count(DetectionResult.id)).where(DetectionResult.video_id == video_id)
+        ) or 0
+        if remaining_vid == 0:
+            vid = db.get(UploadedVideo, video_id)
+            if vid:
+                (settings.storage_path / "uploads" / "videos" / vid.storage_filename).unlink(
+                    missing_ok=True
+                )
+                db.delete(vid)
+                db.commit()
+
     log_audit_event(
         db,
         "detection.delete",
@@ -211,4 +287,4 @@ def delete_detection(
         resource_id=detection_id,
         request=request,
     )
-    return MessageResponse(message="Detection record deleted.")
+    return MessageResponse(message="Detection record and unreferenced media files deleted.")

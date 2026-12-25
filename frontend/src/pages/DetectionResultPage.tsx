@@ -1,32 +1,62 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Download, FileText, Info, Video } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Cpu, Download, FileText, Info, Loader2, Video } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { DashboardLayout } from '../components/DashboardLayout';
+import { ExplanationAssistant } from '../components/ExplanationAssistant';
+import { ForensicsPanel } from '../components/ForensicsPanel';
 import { GradCamViewer } from '../components/GradCamViewer';
 import { StatusBadge } from '../components/StatusBadge';
 import { apiClient, buildAuthMediaUrl } from '../lib/api';
-import type { DetectionResult, ReportItem } from '../types';
+import type {
+  DetectionResult,
+  ImageForensicsResponse,
+  ModelComparisonResponse,
+  ReportItem,
+} from '../types';
 
 export function DetectionResultPage() {
   const { id } = useParams<{ id: string }>();
   const [det, setDet] = useState<DetectionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
+  const [comparison, setComparison] = useState<ModelComparisonResponse | null>(null);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [frameOrigToggle, setFrameOrigToggle] = useState<Record<number, boolean>>({});
 
   const fetchDet = async () => {
     try {
       const res = await apiClient.get<DetectionResult>(`/detections/${id}`);
-      setDet(res.data);
+      const data = res.data;
+      // Lazily populate EXIF & forensics for older uploads created before Phase 2
+      if (
+        data.media_type === 'image' &&
+        data.image_id &&
+        (!data.exif_metadata || !data.forensic_metrics)
+      ) {
+        try {
+          const fRes = await apiClient.get<ImageForensicsResponse>(
+            `/images/${data.image_id}/forensics`
+          );
+          data.exif_metadata = fRes.data.exif_metadata;
+          data.forensic_metrics = fRes.data.forensic_metrics;
+          data.ela_url = fRes.data.ela_url;
+          data.face_boxes_url = fRes.data.face_boxes_url;
+        } catch {
+          // Ignore lazy forensics error so primary result still renders
+        }
+      }
+      setDet(data);
     } catch {
       setError('Detection record not found or access denied.');
     }
@@ -46,6 +76,19 @@ export function DetectionResultPage() {
       await fetchDet();
     } finally {
       setReportBusy(false);
+    }
+  };
+
+  const runModelComparison = async () => {
+    if (!det?.image_id) return;
+    setCompareBusy(true);
+    try {
+      const res = await apiClient.post<ModelComparisonResponse>(
+        `/images/${det.image_id}/compare`
+      );
+      setComparison(res.data);
+    } finally {
+      setCompareBusy(false);
     }
   };
 
@@ -219,7 +262,127 @@ export function DetectionResultPage() {
               </div>
             ))}
 
-            {/* Video Timeline Frames */}
+            {/* Multi-Model Comparison (Phase 4) */}
+            {det.media_type === 'image' && det.image_id && (
+              <div className="cyber-card space-y-4 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-lg font-semibold text-white">
+                      <Cpu className="h-5 w-5 text-violet-400" />
+                      Multi-Model Comparison
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Run every registered model on this exact image for honest side-by-side comparison
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={compareBusy}
+                    onClick={runModelComparison}
+                    className="inline-flex items-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/15 px-4 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                  >
+                    {compareBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Cpu className="h-3.5 w-3.5" />}
+                    {compareBusy ? 'Comparing Models...' : 'Compare All Models'}
+                  </button>
+                </div>
+
+                {comparison && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-400">
+                        Models evaluated: <span className="font-mono text-white">{comparison.models_completed}</span>
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 font-medium ${
+                          comparison.agreement === 'unanimous'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : comparison.agreement === 'disagreement'
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-navy-800 text-slate-300'
+                        }`}
+                      >
+                        Agreement: {comparison.agreement.replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    {comparison.results.some((r) => r.status === 'completed') && (
+                      <div className="h-60 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={comparison.results
+                              .filter((r) => r.status === 'completed')
+                              .map((r) => ({
+                                name: r.model_name,
+                                realPct: Number(((r.real_probability || 0) * 100).toFixed(2)),
+                                fakePct: Number(((r.fake_probability || 0) * 100).toFixed(2)),
+                              }))}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke="#1a274d" />
+                            <XAxis dataKey="name" stroke="#94a3b8" fontSize={11} />
+                            <YAxis stroke="#94a3b8" fontSize={11} domain={[0, 100]} unit="%" />
+                            <Tooltip
+                              contentStyle={{
+                                backgroundColor: '#0b1124',
+                                borderColor: '#1a274d',
+                                borderRadius: '12px',
+                              }}
+                            />
+                            <Legend />
+                            <Bar dataKey="realPct" fill="#10b981" name="P(Real) %" radius={[4, 4, 0, 0]} />
+                            <Bar dataKey="fakePct" fill="#f43f5e" name="P(Fake) %" radius={[4, 4, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-navy-950/70 text-slate-400">
+                          <tr>
+                            <th className="px-4 py-2.5">Model</th>
+                            <th className="px-4 py-2.5">Status</th>
+                            <th className="px-4 py-2.5">Verdict</th>
+                            <th className="px-4 py-2.5">Real / Fake</th>
+                            <th className="px-4 py-2.5">Latency</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-navy-800">
+                          {comparison.results.map((r) => (
+                            <tr key={r.model_name}>
+                              <td className="px-4 py-2.5 font-mono text-white">{r.model_name}</td>
+                              <td className="px-4 py-2.5">
+                                <StatusBadge status={r.status} predictionLabel={r.prediction_label} />
+                              </td>
+                              <td className="px-4 py-2.5 text-slate-300">{r.verdict_text}</td>
+                              <td className="px-4 py-2.5 font-mono text-slate-300">
+                                {r.real_probability !== null && r.fake_probability !== null
+                                  ? `${(r.real_probability * 100).toFixed(1)}% / ${(r.fake_probability * 100).toFixed(1)}%`
+                                  : '—'}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-slate-400">
+                                {r.inference_time_ms !== null ? `${r.inference_time_ms} ms` : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Advanced Image Forensics & EXIF Metadata (Phase 2) */}
+            {det.media_type === 'image' && (
+              <ForensicsPanel
+                exif={det.exif_metadata}
+                forensics={det.forensic_metrics}
+                elaUrl={det.ela_url}
+                faceBoxesUrl={det.face_boxes_url}
+              />
+            )}
+
+            {/* Video Timeline Frames (Phase 7 upgraded) */}
             {det.media_type === 'video' && (
               <div className="cyber-card space-y-4 p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -231,44 +394,85 @@ export function DetectionResultPage() {
                     {det.suspicious_frames_count}
                   </p>
                 </div>
-                <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                  {det.frames.map((f) => (
-                    <div
-                      key={f.id}
-                      className={`overflow-hidden rounded-xl border ${
-                        f.is_suspicious ? 'border-rose-500/60' : 'border-navy-700'
-                      } bg-navy-950`}
-                    >
-                      <img
-                        src={buildAuthMediaUrl(f.gradcam_url || f.frame_url)}
-                        alt={`Frame ${f.frame_index}`}
-                        className="h-32 w-full object-cover"
-                      />
-                      <div className="space-y-1 p-2.5 text-[11px]">
-                        <div className="flex items-center justify-between font-mono text-slate-300">
-                          <span>#{f.frame_index}</span>
-                          <span>{(f.timestamp_ms / 1000).toFixed(2)}s</span>
-                        </div>
-                        <p className="text-slate-400">Faces: {f.faces_detected}</p>
-                        <p
-                          className={`font-semibold ${
-                            f.prediction_label === 'fake'
-                              ? 'text-rose-400'
-                              : f.prediction_label === 'real'
-                              ? 'text-emerald-400'
-                              : 'text-slate-500'
-                          }`}
+
+                {/* Suspicious Timestamp Quick-Jump */}
+                {det.frames.some((f) => f.is_suspicious) && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs">
+                    <span className="font-semibold text-rose-300">Suspicious Timestamps:</span>
+                    {det.frames
+                      .filter((f) => f.is_suspicious)
+                      .map((f) => (
+                        <a
+                          key={f.id}
+                          href={`#frame-card-${f.frame_index}`}
+                          className="rounded-lg border border-rose-500/40 bg-navy-950 px-2.5 py-1 font-mono text-[11px] text-rose-200 hover:bg-rose-500/20"
                         >
-                          {f.prediction_label
-                            ? `${f.prediction_label.toUpperCase()} (${((f.confidence_score || 0) * 100).toFixed(1)}%)`
-                            : 'Not classified'}
-                        </p>
+                          {(f.timestamp_ms / 1000).toFixed(2)}s (#{f.frame_index})
+                        </a>
+                      ))}
+                  </div>
+                )}
+
+                <div className="grid gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {det.frames.map((f) => {
+                    const showOriginal = Boolean(frameOrigToggle[f.id]);
+                    const imgSrc = f.gradcam_url && !showOriginal ? f.gradcam_url : f.frame_url;
+                    return (
+                      <div
+                        id={`frame-card-${f.frame_index}`}
+                        key={f.id}
+                        className={`overflow-hidden rounded-xl border ${
+                          f.is_suspicious ? 'border-rose-500/60' : 'border-navy-700'
+                        } bg-navy-950`}
+                      >
+                        <img
+                          src={buildAuthMediaUrl(imgSrc)}
+                          alt={`Frame ${f.frame_index}`}
+                          className="h-32 w-full object-cover"
+                        />
+                        <div className="space-y-1 p-2.5 text-[11px]">
+                          <div className="flex items-center justify-between font-mono text-slate-300">
+                            <span>#{f.frame_index}</span>
+                            <span>{(f.timestamp_ms / 1000).toFixed(2)}s</span>
+                          </div>
+                          <p className="text-slate-400">Faces: {f.faces_detected}</p>
+                          <p
+                            className={`font-semibold ${
+                              f.prediction_label === 'fake'
+                                ? 'text-rose-400'
+                                : f.prediction_label === 'real'
+                                ? 'text-emerald-400'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {f.prediction_label
+                              ? `${f.prediction_label.toUpperCase()} (${((f.confidence_score || 0) * 100).toFixed(1)}%)`
+                              : 'Not classified'}
+                          </p>
+                          {f.gradcam_url && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFrameOrigToggle((prev) => ({
+                                  ...prev,
+                                  [f.id]: !prev[f.id],
+                                }))
+                              }
+                              className="mt-1 w-full rounded border border-indigo-500/30 bg-indigo-500/10 py-0.5 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/20"
+                            >
+                              {showOriginal ? 'Show Heatmap' : 'Show Original'}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
+
+            {/* AI Explanation Assistant (Phase 5) */}
+            <ExplanationAssistant detectionId={det.id} />
 
             {/* Reports & Limitations */}
             {det.reports.length > 0 && (

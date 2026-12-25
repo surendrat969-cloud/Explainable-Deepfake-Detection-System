@@ -30,9 +30,11 @@ from app.models.entities import (
 from app.schemas.detection import (
     AnalyzeImageRequest,
     DetectionResultResponse,
+    ImageForensicsResponse,
     ImageUploadResponse,
 )
 from app.services.audit import create_notification, log_audit_event
+from app.services.forensics import compute_image_forensics, extract_exif_metadata
 from app.services.inference import ModelNotTrainedError, run_image_inference
 from app.services.media import inspect_image_file
 from app.services.serializers import serialize_detection
@@ -76,6 +78,10 @@ async def upload_image(
             detail="Uploaded file could not be decoded as a valid image.",
         )
 
+    heatmaps_dir = settings.storage_path / "heatmaps"
+    exif_data = extract_exif_metadata(dest_path, file_size_bytes=len(raw_bytes))
+    forensic_data = compute_image_forensics(dest_path, heatmaps_dir)
+
     record = UploadedImage(
         owner_id=current_user.id,
         original_filename=safe_name,
@@ -86,6 +92,8 @@ async def upload_image(
         width=meta.width,
         height=meta.height,
         faces_detected=meta.faces_detected,
+        exif_metadata_json=exif_data,
+        forensic_metrics_json=forensic_data,
     )
     db.add(record)
     db.commit()
@@ -109,8 +117,201 @@ async def upload_image(
         width=record.width,
         height=record.height,
         faces_detected=record.faces_detected,
+        exif_metadata=record.exif_metadata_json,
+        forensic_metrics=record.forensic_metrics_json,
         created_at=record.created_at,
     )
+
+
+@router.get("/{image_id}/forensics", response_model=ImageForensicsResponse)
+def get_image_forensics(
+    image_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ImageForensicsResponse:
+    """Return EXIF metadata and real OpenCV/ELA forensic signals (computing lazily for older uploads)."""
+    settings = get_settings()
+    image = db.get(UploadedImage, image_id)
+    if not image or (image.owner_id != current_user.id and current_user.role.name != "admin"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
+
+    image_path = settings.storage_path / "uploads" / "images" / image.storage_filename
+    changed = False
+    if image.exif_metadata_json is None:
+        if not image_path.is_file():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored image missing.")
+        image.exif_metadata_json = extract_exif_metadata(
+            image_path, file_size_bytes=image.file_size_bytes
+        )
+        changed = True
+    if image.forensic_metrics_json is None:
+        if not image_path.is_file():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored image missing.")
+        image.forensic_metrics_json = compute_image_forensics(
+            image_path, settings.storage_path / "heatmaps"
+        )
+        changed = True
+    if changed:
+        db.commit()
+        db.refresh(image)
+
+    fm = image.forensic_metrics_json or {}
+    ela_name = (fm.get("ela") or {}).get("ela_filename")
+    boxes_name = fm.get("face_boxes_filename")
+    return ImageForensicsResponse(
+        image_id=image.id,
+        original_filename=image.original_filename,
+        mime_type=image.mime_type,
+        file_size_bytes=image.file_size_bytes,
+        sha256_hash=image.sha256_hash,
+        width=image.width,
+        height=image.height,
+        faces_detected=image.faces_detected,
+        exif_metadata=image.exif_metadata_json or {},
+        forensic_metrics=fm,
+        ela_url=f"/api/v1/images/forensics/file/{ela_name}" if ela_name else None,
+        face_boxes_url=f"/api/v1/images/forensics/file/{boxes_name}" if boxes_name else None,
+    )
+
+
+@router.get("/forensics/file/{filename}")
+def get_forensics_file(
+    filename: str,
+    current_user: User = Depends(get_current_user_or_query_token),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Serve ELA heatmap or face-bounding-box PNG after verifying strict record ownership."""
+    safe = Path(filename).name
+    if not (safe.startswith("ela_") or safe.startswith("face_boxes_")) or not safe.endswith(".png"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid forensics file name.")
+
+    settings = get_settings()
+    path = settings.storage_path / "heatmaps" / safe
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Forensics file not found.")
+
+    # Verify owner across UploadedImage records
+    query = select(UploadedImage)
+    if current_user.role.name != "admin":
+        query = query.where(UploadedImage.owner_id == current_user.id)
+    owned_images = db.scalars(query).all()
+    matched = False
+    for img in owned_images:
+        fm = img.forensic_metrics_json or {}
+        if not isinstance(fm, dict):
+            continue
+        if fm.get("face_boxes_filename") == safe:
+            matched = True
+            break
+        if (fm.get("ela") or {}).get("ela_filename") == safe:
+            matched = True
+            break
+
+    if not matched:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
+
+    return FileResponse(path, media_type="image/png")
+
+
+@router.post("/{image_id}/compare")
+def compare_models_on_image(
+    image_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Run all registered models on the same uploaded image honestly (no fabricated scores)."""
+    settings = get_settings()
+    image = db.get(UploadedImage, image_id)
+    if not image or (image.owner_id != current_user.id and current_user.role.name != "admin"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found.")
+
+    image_path = settings.storage_path / "uploads" / "images" / image.storage_filename
+    if not image_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Stored image missing.")
+
+    models = db.scalars(select(ModelInfo).order_by(ModelInfo.is_active.desc(), ModelInfo.name)).all()
+    results: list[dict] = []
+    for m in models:
+        try:
+            out = run_image_inference(
+                image_path=image_path,
+                model_name=m.name,
+                model_version=m.version,
+                generate_gradcam=False,
+                generate_shap=False,
+            )
+            results.append(
+                {
+                    "model_name": m.name,
+                    "architecture": m.architecture,
+                    "version": m.version,
+                    "status": "completed",
+                    "prediction_label": out.prediction_label,
+                    "verdict_text": out.verdict_text,
+                    "confidence_score": out.confidence_score,
+                    "real_probability": out.real_probability,
+                    "fake_probability": out.fake_probability,
+                    "inference_time_ms": out.inference_time_ms,
+                    "inference_device": out.inference_device,
+                }
+            )
+        except ModelNotTrainedError:
+            results.append(
+                {
+                    "model_name": m.name,
+                    "architecture": m.architecture,
+                    "version": m.version,
+                    "status": "model_not_trained",
+                    "prediction_label": None,
+                    "verdict_text": "No trained checkpoint on disk",
+                    "confidence_score": None,
+                    "real_probability": None,
+                    "fake_probability": None,
+                    "inference_time_ms": None,
+                    "inference_device": None,
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "model_name": m.name,
+                    "architecture": m.architecture,
+                    "version": m.version,
+                    "status": "failed",
+                    "prediction_label": None,
+                    "verdict_text": f"Error: {type(exc).__name__}",
+                    "confidence_score": None,
+                    "real_probability": None,
+                    "fake_probability": None,
+                    "inference_time_ms": None,
+                    "inference_device": None,
+                }
+            )
+
+    completed = [r for r in results if r["status"] == "completed"]
+    verdicts = {r["prediction_label"] for r in completed}
+    agreement = (
+        "unanimous" if len(completed) >= 2 and len(verdicts) == 1
+        else ("disagreement" if len(verdicts) > 1 else "single_or_none")
+    )
+
+    log_audit_event(
+        db,
+        "image.compare_models",
+        actor=current_user,
+        resource_type="image",
+        resource_id=image_id,
+        request=request,
+        details={"models_evaluated": len(completed), "agreement": agreement},
+    )
+    return {
+        "image_id": image_id,
+        "original_filename": image.original_filename,
+        "models_completed": len(completed),
+        "agreement": agreement,
+        "results": results,
+    }
 
 
 @router.post("/{image_id}/analyze", response_model=DetectionResultResponse)

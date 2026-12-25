@@ -46,6 +46,7 @@ export interface User {
   role: 'user' | 'admin' | string;
   is_active: boolean;
   is_verified: boolean;
+  retention_days?: number | null;
   last_login_at: string | null;
   created_at: string;
 }
@@ -126,6 +127,68 @@ export interface ReportItem {
   generated_at: string;
 }
 
+export interface ExifMetadata {
+  status: 'available' | 'unavailable_or_stripped' | string;
+  format: string;
+  color_mode: string;
+  width: number;
+  height: number;
+  file_size_bytes: number;
+  camera_make: string | null;
+  camera_model: string | null;
+  software: string | null;
+  editing_software_detected: boolean;
+  editing_software_match: string | null;
+  datetime_original: string | null;
+  datetime_modified: string | null;
+  datetime_digitized: string | null;
+  orientation: string | null;
+  color_space: string | null;
+  dpi: string | null;
+  gps_tag_present: boolean;
+  info_text_keys: string[];
+  exif_fields_found: number;
+  missing_fields: string[];
+  raw_summary: Record<string, string>;
+  disclaimer: string;
+}
+
+export interface ForensicElaInfo {
+  ela_filename: string;
+  jpeg_quality_reference: number;
+  ela_mean: number;
+  ela_std: number;
+  ela_max: number;
+}
+
+export interface ForensicMetrics {
+  sharpness_laplacian_var: number;
+  noise_residual_mad: number;
+  edge_density: number;
+  faces_detected: number;
+  face_boxes: { index: number; x: number; y: number; w: number; h: number }[];
+  face_boxes_filename: string | null;
+  face_bg_sharpness_ratio: number | null;
+  ela: ForensicElaInfo;
+  observations: string[];
+  disclaimer: string;
+}
+
+export interface ImageForensicsResponse {
+  image_id: number;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  sha256_hash: string;
+  width: number | null;
+  height: number | null;
+  faces_detected: number;
+  exif_metadata: ExifMetadata;
+  forensic_metrics: ForensicMetrics;
+  ela_url: string | null;
+  face_boxes_url: string | null;
+}
+
 export interface DetectionResult {
   id: number;
   media_type: 'image' | 'video';
@@ -158,6 +221,10 @@ export interface DetectionResult {
   shap_explanations: ShapExplanation[];
   frames: FrameAnalysis[];
   reports: ReportItem[];
+  exif_metadata?: ExifMetadata | null;
+  forensic_metrics?: ForensicMetrics | null;
+  ela_url?: string | null;
+  face_boxes_url?: string | null;
 }
 
 export interface DetectionListResponse {
@@ -207,6 +274,36 @@ export interface UserDashboardStats {
   recent_activity: RecentActivityItem[];
 }
 
+export interface ModelComparisonItem {
+  model_name: string;
+  architecture: string;
+  version: string;
+  status: 'completed' | 'model_not_trained' | 'failed' | string;
+  prediction_label: 'real' | 'fake' | null;
+  verdict_text: string;
+  confidence_score: number | null;
+  real_probability: number | null;
+  fake_probability: number | null;
+  inference_time_ms: number | null;
+  inference_device: string | null;
+}
+
+export interface ModelComparisonResponse {
+  image_id: number;
+  original_filename: string;
+  models_completed: number;
+  agreement: 'unanimous' | 'disagreement' | 'single_or_none' | string;
+  results: ModelComparisonItem[];
+}
+
+export interface AssistantReply {
+  question: string;
+  answer: string;
+  answer_type: string;
+  model_findings: Record<string, unknown>;
+  disclaimer: string;
+}
+
 export interface AdminAnalytics {
   total_users: number;
   active_users: number;
@@ -219,6 +316,17 @@ export interface AdminAnalytics {
   total_reports: number;
   model_breakdown: { model: string; count: number }[];
   monthly_trends: { month: string; total: number; authentic: number; manipulated: number; failed: number }[];
+  daily_trends?: { day: string; total: number; authentic: number; manipulated: number; failed: number }[];
+  recent_analyses?: {
+    id: number;
+    owner_email: string;
+    media_type: string;
+    model_name: string;
+    status: string;
+    prediction_label: string | null;
+    confidence_score: number | null;
+    created_at: string | null;
+  }[];
   recent_failures: { id: number; media_type: string; model_name: string; error_message: string | null; created_at: string | null }[];
 }
 

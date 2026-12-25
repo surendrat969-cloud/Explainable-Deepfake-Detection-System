@@ -1,5 +1,8 @@
 import { Link } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
+import { API_BASE_URL } from '../lib/api';
+
+const DOCS_URL = `${API_BASE_URL.replace(/\/api\/v1\/?$/, '')}/docs`;
 
 export function Footer() {
   return (
@@ -39,7 +42,7 @@ export function Footer() {
             <li><Link to="/about" className="hover:text-indigo-400">About Project</Link></li>
             <li><Link to="/contact" className="hover:text-indigo-400">Contact</Link></li>
             <li><Link to="/privacy" className="hover:text-indigo-400">Privacy Policy</Link></li>
-            <li><a href="http://localhost:8000/docs" target="_blank" rel="noreferrer" className="hover:text-indigo-400">API Docs (Swagger)</a></li>
+            <li><a href={DOCS_URL} target="_blank" rel="noreferrer" className="hover:text-indigo-400">API Docs (Swagger)</a></li>
           </ul>
         </div>
       </div>

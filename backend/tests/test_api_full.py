@@ -300,3 +300,151 @@ def test_user_and_admin_rbac_and_analytics(temp_env) -> None:
     logs = client.get("/api/v1/admin/audit-logs", headers=admin_headers)
     assert logs.status_code == 200
     assert len(logs.json()) >= 1
+
+
+def test_phase2_exif_metadata_and_forensics_pipeline(temp_env) -> None:
+    """Verify EXIF extraction (including editing software tag), ELA heatmap, and ownership checks."""
+    client, _, _ = temp_env
+    headers, _ = _register_and_header(client, "forensics_owner@example.com")
+
+    # 1. Stripped PNG -> honestly reports unavailable_or_stripped
+    png_up = client.post(
+        "/api/v1/images/upload",
+        headers=headers,
+        files={"file": ("stripped.png", _make_png_bytes(120, 120), "image/png")},
+    )
+    assert png_up.status_code == 201, png_up.text
+    png_data = png_up.json()
+    assert png_data["exif_metadata"]["status"] == "unavailable_or_stripped"
+    assert "NOT proof" in png_data["exif_metadata"]["disclaimer"]
+    assert "ela" in png_data["forensic_metrics"]
+    assert png_data["forensic_metrics"]["sharpness_laplacian_var"] >= 0
+
+    # 2. JPEG with real EXIF Make, Model, Software (Adobe Photoshop), and DateTimeOriginal
+    arr = np.random.randint(0, 255, (140, 140, 3), dtype=np.uint8)
+    img = Image.fromarray(arr, mode="RGB")
+    exif = img.getexif()
+    exif[271] = "Canon"  # Make
+    exif[272] = "EOS R6"  # Model
+    exif[305] = "Adobe Photoshop 25.0"  # Software
+    exif[306] = "2026:12:20 14:30:00"  # DateTime
+    exif[36867] = "2026:12:20 14:10:00"  # DateTimeOriginal
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif, quality=92)
+    jpg_up = client.post(
+        "/api/v1/images/upload",
+        headers=headers,
+        files={"file": ("edited.jpg", buf.getvalue(), "image/jpeg")},
+    )
+    assert jpg_up.status_code == 201, jpg_up.text
+    jpg_id = jpg_up.json()["id"]
+
+    f_res = client.get(f"/api/v1/images/{jpg_id}/forensics", headers=headers)
+    assert f_res.status_code == 200, f_res.text
+    f_payload = f_res.json()
+    assert f_payload["exif_metadata"]["status"] == "available"
+    assert f_payload["exif_metadata"]["camera_make"] == "Canon"
+    assert f_payload["exif_metadata"]["camera_model"] == "EOS R6"
+    assert f_payload["exif_metadata"]["editing_software_detected"] is True
+    assert f_payload["exif_metadata"]["editing_software_match"] == "photoshop"
+    assert f_payload["exif_metadata"]["datetime_original"] == "2026:12:20 14:10:00"
+    assert f_payload["ela_url"]
+
+    # Serve ELA PNG to owner
+    ela_res = client.get(f_payload["ela_url"], headers=headers)
+    assert ela_res.status_code == 200
+    assert ela_res.content.startswith(b"\x89PNG")
+
+    # Cross-user isolation on forensics JSON & ELA PNG
+    other_headers, _ = _register_and_header(client, "intruder@example.com")
+    assert client.get(f"/api/v1/images/{jpg_id}/forensics", headers=other_headers).status_code == 404
+    assert client.get(f_payload["ela_url"], headers=other_headers).status_code == 403
+
+
+def test_phases4_to_8_compare_assistant_pdf_history_admin_privacy(temp_env) -> None:
+    """Verify multi-model compare, grounded assistant, upgraded PDF, date filters, admin daily monitoring, and privacy deletion."""
+    client, storage_dir, _ = temp_env
+    headers, _ = _register_and_header(client, "addon_user@example.com")
+
+    # Upload & analyze image (no checkpoints in temp_env -> honest model_not_trained)
+    up = client.post(
+        "/api/v1/images/upload",
+        headers=headers,
+        files={"file": ("addon_test.png", _make_png_bytes(120, 120), "image/png")},
+    )
+    assert up.status_code == 201
+    img_id = up.json()["id"]
+
+    # Phase 4: Compare all models honestly
+    cmp_res = client.post(f"/api/v1/images/{img_id}/compare", headers=headers)
+    assert cmp_res.status_code == 200, cmp_res.text
+    cmp_data = cmp_res.json()
+    assert len(cmp_data["results"]) == 5
+    assert all(r["status"] == "model_not_trained" for r in cmp_data["results"])
+
+    # Analyze once to create detection record
+    an = client.post(
+        f"/api/v1/images/{img_id}/analyze",
+        headers=headers,
+        json={"model_name": "cnn_baseline", "generate_gradcam": True},
+    )
+    assert an.status_code == 200
+    det_id = an.json()["id"]
+
+    # Phase 5: Grounded AI Explanation Assistant
+    asst = client.post(
+        f"/api/v1/detections/{det_id}/assistant",
+        headers=headers,
+        json={"question": "Why did the model give this result?"},
+    )
+    assert asst.status_code == 200, asst.text
+    assert "not currently have a trained checkpoint" in asst.json()["answer"]
+    assert "model_findings" in asst.json()
+    assert "NOT represent independent" in asst.json()["disclaimer"]
+
+    # Phase 5: Upgraded PDF report with EXIF, forensics & ELA
+    rep = client.post(f"/api/v1/detections/{det_id}/report", headers=headers)
+    assert rep.status_code == 201, rep.text
+    pdf_dl = client.get(rep.json()["download_url"], headers=headers)
+    assert pdf_dl.status_code == 200
+    assert pdf_dl.content.startswith(b"%PDF")
+
+    # Phase 6: History date-range filtering
+    h_today = client.get("/api/v1/detections?date_from=2020-01-01&date_to=2030-12-31", headers=headers)
+    assert h_today.status_code == 200
+    assert h_today.json()["total"] == 1
+    h_empty = client.get("/api/v1/detections?date_from=2019-01-01&date_to=2019-12-31", headers=headers)
+    assert h_empty.status_code == 200
+    assert h_empty.json()["total"] == 0
+    h_bad = client.get("/api/v1/detections?date_from=invalid-date", headers=headers)
+    assert h_bad.status_code == 400
+
+    # Phase 6: Admin daily_trends & recent_analyses
+    adm_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "admin@example.com", "password": "AdminPass123!"},
+    )
+    adm_headers = {"Authorization": f"Bearer {adm_login.json()['access_token']}"}
+    adm_an = client.get("/api/v1/admin/analytics", headers=adm_headers)
+    assert adm_an.status_code == 200
+    assert len(adm_an.json()["daily_trends"]) >= 1
+    assert len(adm_an.json()["recent_analyses"]) >= 1
+
+    # Phase 8: Privacy retention setting & Delete All My Data
+    priv = client.patch("/api/v1/auth/me/privacy", headers=headers, json={"retention_days": 7})
+    assert priv.status_code == 200
+    assert priv.json()["retention_days"] == 7
+
+    # Confirm original image file exists before delete-all
+    img_files_before = list((storage_dir / "uploads" / "images").glob("*"))
+    assert len(img_files_before) == 1
+
+    del_all = client.delete("/api/v1/auth/me/data", headers=headers)
+    assert del_all.status_code == 200
+    assert "Deleted 1 detections, 1 images" in del_all.json()["message"]
+
+    # Confirm original image file & history record are gone from disk and DB
+    img_files_after = [p for p in (storage_dir / "uploads" / "images").glob("*") if p.name != ".gitkeep"]
+    assert len(img_files_after) == 0
+    assert client.get("/api/v1/detections", headers=headers).json()["total"] == 0
+
